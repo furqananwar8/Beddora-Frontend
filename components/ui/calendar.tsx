@@ -2,11 +2,21 @@
 
 import * as React from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
+import { formatInTimeZone } from "date-fns-tz";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
+/** Schedules are Pacific-time calendar days; "today" is decided in this zone. */
+const DEFAULT_TIME_ZONE = "America/Los_Angeles";
+
+// Grid cells are local-midnight Dates standing for plain calendar days, so
+// format from local parts. toISOString() converted to UTC and shifted every
+// day back by one for users ahead of UTC (clicking 15 gave "…-14").
 function formatIsoDate(date: Date) {
-  return date.toISOString().slice(0, 10);
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
 }
 
 function getMonthLabel(date: Date) {
@@ -51,6 +61,9 @@ interface CalendarProps {
   selected?: Date | undefined;
   onSelect?: (date: Date | undefined) => void;
   disabled?: (date: Date) => boolean;
+
+  /** Zone that decides "today" (highlight + default month). Default: Pacific. */
+  timeZone?: string;
 }
 
 export function Calendar({
@@ -63,7 +76,10 @@ export function Calendar({
   selected,
   onSelect,
   disabled,
+  timeZone = DEFAULT_TIME_ZONE,
 }: CalendarProps) {
+  const todayIso = formatInTimeZone(new Date(), timeZone, "yyyy-MM-dd");
+  const zoneAbbr = formatInTimeZone(new Date(), timeZone, "zzz"); // PDT / PST
   // Normalize props: support both APIs
   const normalizedValue = selected ? formatIsoDate(selected) : value;
   const normalizedOnChange = (iso: string) => {
@@ -81,8 +97,9 @@ export function Calendar({
         return new Date(parsed.getFullYear(), parsed.getMonth(), 1);
       }
     }
-    const today = new Date();
-    return new Date(today.getFullYear(), today.getMonth(), 1);
+    // Open on the current PT month.
+    const [y, m] = todayIso.split("-").map(Number);
+    return new Date(y, m - 1, 1);
   });
 
   React.useEffect(() => {
@@ -94,7 +111,6 @@ export function Calendar({
   }, [normalizedValue]);
 
   const minDate = min ? new Date(min + "T00:00:00") : null;
-  const today = new Date();
   const grid = React.useMemo(() => buildMonthGrid(currentMonth), [currentMonth]);
 
   const handleSelect = (date: Date) => {
@@ -131,6 +147,9 @@ export function Calendar({
           <ChevronRight className="h-4 w-4" />
         </Button>
       </div>
+      <p className="text-center text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+        Dates are in {zoneAbbr}, not your local time
+      </p>
       <div className="grid grid-cols-7 gap-2 text-[10px] uppercase tracking-[0.2em] text-zinc-400 dark:text-zinc-500">
         {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((label) => (
           <div key={label} className="text-center font-semibold">
@@ -146,7 +165,7 @@ export function Calendar({
 
           const dateIso = formatIsoDate(date);
           const isSelected = dateIso === normalizedValue;
-          const isToday = formatIsoDate(today) === dateIso;
+          const isToday = todayIso === dateIso; // today in PT, not the viewer's zone
           const selectable = isSelectable(date);
 
           return (
