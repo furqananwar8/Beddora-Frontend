@@ -15,6 +15,8 @@ import {
   CalendarClock,
   SlidersHorizontal,
   MoreVertical,
+  CalendarX2,
+  RotateCcw,
 } from "lucide-react";
 import { toast } from "sonner";
 import { formatInTimeZone } from "date-fns-tz";
@@ -52,9 +54,10 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { DateRangePicker, type DateRangeValue } from "@/components/ui/date-range-picker";
+import { DateRangePicker, formatDateRange, type DateRangeValue } from "@/components/ui/date-range-picker";
 
 const TARGET_TZ = "America/Los_Angeles";
 const PAGE_SIZES = [20, 50, 100];
@@ -135,6 +138,9 @@ export default function ScheduledCampaignsPage() {
   const [dateInput, setDateInput] = useState<DateRangeValue>({ from: startDate, to: endDate });
   const [jumpInput, setJumpInput] = useState("");
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
+  const [showRangeDialog, setShowRangeDialog] = useState(false);
+  const [showResetDialog, setShowResetDialog] = useState(false);
+  const [resetConfirmText, setResetConfirmText] = useState("");
   const [isDeleting, setIsDeleting] = useState(false);
 
   /** Merge changes into the URL. `replace` keeps typing/filtering out of history. */
@@ -254,6 +260,62 @@ export default function ScheduledCampaignsPage() {
     }
   };
 
+  // Hard-delete every job executing in the date range chosen in the picker
+  // (PT days, any status — including jobs that haven't run yet).
+  const handleDeleteRange = async () => {
+    if (!draftFrom) return;
+    setIsDeleting(true);
+    try {
+      const params = new URLSearchParams({ startDate: draftFrom, timezone: TARGET_TZ });
+      if (draftTo) params.set("endDate", draftTo);
+      const res = await fetch(`${process.env.NEXT_PUBLIC_API_BASE_URL}/campaigns/scheduled-jobs/range?${params}`, {
+        method: "DELETE",
+        credentials: "include",
+        headers: { "Cache-Control": "no-cache" },
+      });
+      if (!res.ok) throw new Error("Failed to delete jobs");
+
+      const result = await res.json();
+      toast.success(result.message);
+      queryClient.removeQueries({ queryKey: ["scheduled-jobs"] });
+      queryClient.removeQueries({ queryKey: ["campaign-schedules"] });
+      await refetch();
+    } catch {
+      toast.error("Failed to delete scheduled jobs in that date range");
+    } finally {
+      setIsDeleting(false);
+      setShowRangeDialog(false);
+    }
+  };
+
+  // Wipe every schedule, job and queued job (tokens/sessions untouched).
+  const handleReset = async () => {
+    setIsDeleting(true);
+    try {
+      const res = await fetch(`${process.env.NEXT_PUBLIC_API_BASE_URL}/campaigns/scheduler/reset?confirm=RESET`, {
+        method: "DELETE",
+        credentials: "include",
+        headers: { "Cache-Control": "no-cache" },
+      });
+      if (!res.ok) throw new Error("Reset failed");
+
+      const result = await res.json();
+      toast.success(result.message);
+      clearSelectedCampaign();
+      queryClient.removeQueries({ queryKey: ["campaigns"] });
+      queryClient.removeQueries({ queryKey: ["campaign-schedules"] });
+      queryClient.removeQueries({ queryKey: ["scheduled-jobs"] });
+      await queryClient.refetchQueries({ queryKey: ["campaigns"], type: "active" });
+      await refetch();
+    } catch {
+      toast.error("Failed to reset scheduling data");
+    } finally {
+      setIsDeleting(false);
+      setShowResetDialog(false);
+      setResetConfirmText("");
+    }
+  };
+
   const pageItems = useMemo(() => getPageItems(page, totalPages), [page, totalPages]);
   const rangeStart = total === 0 ? 0 : (Math.min(page, totalPages) - 1) * limit + 1;
   const rangeEnd = Math.min(rangeStart + jobs.length - 1, total);
@@ -344,7 +406,22 @@ export default function ScheduledCampaignsPage() {
               >
                 <MoreVertical className="h-4 w-4" />
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-64">
+              <DropdownMenuContent align="end" className="w-72">
+                <DropdownMenuItem
+                  variant="destructive"
+                  disabled={!draftFrom}
+                  onClick={() => setShowRangeDialog(true)}
+                  className="cursor-pointer"
+                >
+                  <CalendarX2 className="h-4 w-4" />
+                  <span className="flex flex-col">
+                    <span>Delete jobs in selected dates…</span>
+                    <span className="text-[11px] font-normal text-muted-foreground">
+                      {draftFrom ? `${formatDateRange({ from: draftFrom, to: draftTo })} (PT)` : "Pick a date range first"}
+                    </span>
+                  </span>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
                   disabled={total === 0}
@@ -353,6 +430,18 @@ export default function ScheduledCampaignsPage() {
                 >
                   <Trash2 className="h-4 w-4" />
                   Delete all future scheduled jobs
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  variant="destructive"
+                  onClick={() => setShowResetDialog(true)}
+                  className="cursor-pointer"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  <span className="flex flex-col">
+                    <span>Reset all scheduling data…</span>
+                    <span className="text-[11px] font-normal text-muted-foreground">Every schedule, job and queued job</span>
+                  </span>
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -576,6 +665,86 @@ export default function ScheduledCampaignsPage() {
           )}
         </div>
       </div>
+
+      {/* Full reset confirmation — must type RESET */}
+      <Dialog
+        open={showResetDialog}
+        onOpenChange={(open) => {
+          if (isDeleting) return;
+          setShowResetDialog(open);
+          if (!open) setResetConfirmText("");
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-lg font-semibold">
+              <AlertCircle className="h-5 w-5 text-red-500" />
+              Reset all scheduling data?
+            </DialogTitle>
+            <DialogDescription className="text-sm text-zinc-500">
+              This permanently deletes <b>every campaign schedule</b> (all dayparting grids), <b>every scheduled job</b>{" "}
+              — past, failed and not yet executed — and clears the job queue in Redis, for all campaigns. Amazon
+              connections, users and sessions are kept. This cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5">
+            <label htmlFor="reset-confirm" className="text-sm text-zinc-600 dark:text-zinc-300">
+              Type <span className="font-mono font-semibold">RESET</span> to confirm
+            </label>
+            <Input
+              id="reset-confirm"
+              value={resetConfirmText}
+              onChange={(e) => setResetConfirmText(e.target.value)}
+              placeholder="RESET"
+              autoComplete="off"
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowResetDialog(false)} disabled={isDeleting}>
+              Cancel
+            </Button>
+            <Button
+              onClick={handleReset}
+              disabled={isDeleting || resetConfirmText !== "RESET"}
+              className="gap-2 bg-red-600 text-white hover:bg-red-700"
+            >
+              {isDeleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
+              {isDeleting ? "Resetting…" : "Reset everything"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete-by-date-range confirmation */}
+      <Dialog open={showRangeDialog} onOpenChange={(open) => !isDeleting && setShowRangeDialog(open)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-lg font-semibold">
+              <AlertCircle className="h-5 w-5 text-red-500" />
+              Delete jobs for {formatDateRange({ from: draftFrom, to: draftTo })}?
+            </DialogTitle>
+            <DialogDescription className="text-sm text-zinc-500">
+              This permanently deletes <b>every</b> scheduled job executing on these dates (Pacific time) across all
+              campaigns — completed, failed and <b>not yet executed</b> — from the database and the job queue.
+              Search and status filters are not applied. Active schedules will have their next jobs recreated
+              automatically.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowRangeDialog(false)} disabled={isDeleting}>
+              Cancel
+            </Button>
+            <Button
+              onClick={handleDeleteRange}
+              disabled={isDeleting || !draftFrom}
+              className="gap-2 bg-red-600 text-white hover:bg-red-700"
+            >
+              {isDeleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+              {isDeleting ? "Deleting…" : "Delete jobs"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Delete confirmation */}
       <Dialog open={showDeleteDialog} onOpenChange={(open) => !isDeleting && setShowDeleteDialog(open)}>
