@@ -1,99 +1,230 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useSearchParams, useRouter } from "next/navigation";
-
-import { Loader2, Trash2, AlertCircle, Filter, ChevronLeft, ChevronRight, Search, X } from "lucide-react";
+import { useState, useEffect, useCallback, useMemo, type FormEvent } from "react";
+import { useSearchParams, useRouter, usePathname } from "next/navigation";
+import {
+  Loader2,
+  Trash2,
+  AlertCircle,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  Search,
+  X,
+  CalendarClock,
+  SlidersHorizontal,
+  MoreVertical,
+} from "lucide-react";
 import { toast } from "sonner";
 import { formatInTimeZone } from "date-fns-tz";
-import { useScheduledJobs } from "@/hooks/use-scheduled-jobs";
 import { useQueryClient } from "@tanstack/react-query";
+
+import { useScheduledJobs, ScheduledJob } from "@/hooks/use-scheduled-jobs";
 import { useDashboard } from "@/lib/context/dashboard-context";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { DateRangePicker, type DateRangeValue } from "@/components/ui/date-range-picker";
 
 const TARGET_TZ = "America/Los_Angeles";
-const MAX_VISIBLE = 10;
+const PAGE_SIZES = [20, 50, 100];
+const DEFAULT_PAGE_SIZE = 20;
+const COLUMN_COUNT = 8;
 
-const statusColors: Record<string, string> = {
-  pending: "bg-yellow-100 text-yellow-800",
-  processing: "bg-blue-100 text-blue-800",
-  completed: "bg-green-100 text-green-800",
-  failed: "bg-red-100 text-red-800",
-  cancelled: "bg-gray-100 text-gray-800",
+const STATUS_OPTIONS = [
+  { value: "all", label: "All statuses" },
+  { value: "pending", label: "Pending" },
+  { value: "processing", label: "Processing" },
+  { value: "completed", label: "Completed" },
+  { value: "failed", label: "Failed" },
+  { value: "cancelled", label: "Cancelled" },
+];
+
+const PAGE_SIZE_OPTIONS = PAGE_SIZES.map((s) => ({ value: String(s), label: `${s} / page` }));
+
+const statusStyles: Record<string, string> = {
+  pending: "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-900/20 dark:text-amber-400 dark:border-amber-900/40",
+  processing: "bg-indigo-50 text-indigo-600 border-indigo-100 dark:bg-indigo-900/20 dark:text-indigo-400 dark:border-indigo-900/30",
+  completed: "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-900/20 dark:text-emerald-400 dark:border-emerald-900/40",
+  failed: "bg-red-50 text-red-700 border-red-200 dark:bg-red-900/20 dark:text-red-400 dark:border-red-900/40",
+  cancelled: "bg-zinc-100 text-zinc-600 border-zinc-200 dark:bg-zinc-800 dark:text-zinc-400 dark:border-zinc-700",
 };
 
-function useDebounce<T>(value: T, delay: number): T {
-  const [debouncedValue, setDebouncedValue] = useState(value);
-
-  useEffect(() => {
-    if (value === "") {
-      setDebouncedValue(value); // instant clear, no delay
-      return;
-    }
-    const timer = setTimeout(() => setDebouncedValue(value), delay);
-    return () => clearTimeout(timer);
-  }, [value, delay]);
-
-  return debouncedValue;
+function readIsoDate(value: string | null) {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return undefined;
+  // Round-trip rejects impossible dates like 2026-02-31 (which Date rolls over).
+  const d = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value ? value : undefined;
 }
 
-function getPageWindow(current: number, total: number, size: number) {
-  if (total <= size) return { start: 1, end: total };
-  const block = Math.ceil(current / size);
-  const start = (block - 1) * size + 1;
-  const end = Math.min(block * size, total);
-  return { start, end };
+function parsePositiveInt(value: string | null, fallback: number) {
+  const n = parseInt(value || "", 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+/** Page numbers around the current page, e.g. 1 … 7 8 9 … 42 */
+function getPageItems(current: number, total: number): (number | "ellipsis")[] {
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+
+  const items: (number | "ellipsis")[] = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+
+  if (start > 2) items.push("ellipsis");
+  for (let p = start; p <= end; p++) items.push(p);
+  if (end < total - 1) items.push("ellipsis");
+  items.push(total);
+  return items;
+}
+
+function formatPT(value: string | null | undefined, pattern: string) {
+  return value ? formatInTimeZone(new Date(value), TARGET_TZ, pattern) : "—";
 }
 
 export default function ScheduledCampaignsPage() {
   const router = useRouter();
+  const pathname = usePathname();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
-
-  const page = parseInt(searchParams.get("page") || "1", 10);
-  const limit = 20;
-  const status = searchParams.get("status") || undefined;
-  const search = searchParams.get("search") || "";
-
-  const [showDeleteDialog, setShowDeleteDialog] = useState(false);
-  const [isDeleting, setIsDeleting] = useState(false);
-  const [searchInput, setSearchInput] = useState(search);
   const { clearSelectedCampaign } = useDashboard();
 
-  const debouncedSearchInput = useDebounce(searchInput, 500);
+  const page = parsePositiveInt(searchParams.get("page"), 1);
+  const limitParam = parsePositiveInt(searchParams.get("limit"), DEFAULT_PAGE_SIZE);
+  const limit = PAGE_SIZES.includes(limitParam) ? limitParam : DEFAULT_PAGE_SIZE;
+  const status = searchParams.get("status") || undefined;
+  const search = searchParams.get("search") || "";
+  // Ignore malformed dates in a hand-edited URL instead of letting the API 400.
+  const startDate = readIsoDate(searchParams.get("startDate"));
+  const endDateParam = startDate ? readIsoDate(searchParams.get("endDate")) : undefined;
+  const endDate = endDateParam && endDateParam > startDate! ? endDateParam : undefined;
 
-  // Sync local input with URL when user navigates back/forward
-  useEffect(() => {
+  // Draft filter values: editing these does NOT hit the API. They are only
+  // applied (pushed to the URL, which drives the query) via the Filter button.
+  const [searchInput, setSearchInput] = useState(search);
+  const [statusInput, setStatusInput] = useState(status ?? "all");
+  const [dateInput, setDateInput] = useState<DateRangeValue>({ from: startDate, to: endDate });
+  const [jumpInput, setJumpInput] = useState("");
+  const [showDeleteDialog, setShowDeleteDialog] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  /** Merge changes into the URL. `replace` keeps typing/filtering out of history. */
+  const updateParams = useCallback(
+    (changes: Record<string, string | null>, { replace = false } = {}) => {
+      const params = new URLSearchParams(searchParams.toString());
+      for (const [key, value] of Object.entries(changes)) {
+        if (value === null || value === "") params.delete(key);
+        else params.set(key, value);
+      }
+      const url = `${pathname}?${params.toString()}`;
+      if (replace) router.replace(url, { scroll: false });
+      else router.push(url, { scroll: false });
+    },
+    [searchParams, pathname, router]
+  );
+
+  // Reset the drafts when the applied filters change in the URL (back/forward).
+  const appliedKey = `${search}|${status ?? "all"}|${startDate ?? ""}|${endDate ?? ""}`;
+  const [syncedKey, setSyncedKey] = useState(appliedKey);
+  if (syncedKey !== appliedKey) {
+    setSyncedKey(appliedKey);
     setSearchInput(search);
-  }, [search]);
+    setStatusInput(status ?? "all");
+    setDateInput({ from: startDate, to: endDate });
+  }
 
-  // Push debounced search to URL (resets page to 1)
-  useEffect(() => {
-    if (debouncedSearchInput === search) return;
+  // A single day is `{ from }`; normalise `to === from` to the same thing.
+  const draftFrom = dateInput.from;
+  const draftTo = dateInput.to && dateInput.to !== dateInput.from ? dateInput.to : undefined;
 
-    const params = new URLSearchParams(searchParams);
-    const trimmed = debouncedSearchInput.trim();
-    if (trimmed) {
-      params.set("search", trimmed);
-    } else {
-      params.delete("search");
-    }
-    params.set("page", "1");
-    router.push(`/dashboard/scheduled?${params.toString()}`);
-  }, [debouncedSearchInput, search, searchParams, router]);
+  const hasPendingChanges =
+    searchInput.trim() !== search ||
+    statusInput !== (status ?? "all") ||
+    draftFrom !== startDate ||
+    draftTo !== endDate;
+  const hasAppliedFilters = !!(search || status || startDate);
 
-  const {
-    data,
-    isLoading,
-    isFetching,
-    isPlaceholderData,
-    error,
-    refetch,
-  } = useScheduledJobs({
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useScheduledJobs({
     page,
     limit,
     status,
     search,
+    startDate,
+    endDate,
+    timezone: TARGET_TZ,
   });
+
+  const jobs: ScheduledJob[] = data?.data ?? [];
+  const meta = data?.meta;
+  const total = meta?.total ?? 0;
+  const totalPages = meta?.totalPages ?? 0;
+  const isRefreshing = isFetching && !isLoading;
+
+  // If the URL points past the last page (e.g. ?page=8 with a search that
+  // only matches 2 pages) bounce to the last valid page instead of showing
+  // an empty table with the pagination hidden.
+  useEffect(() => {
+    if (!meta || isPlaceholderData) return;
+    const lastPage = Math.max(1, totalPages);
+    if (page > lastPage) updateParams({ page: String(lastPage) }, { replace: true });
+  }, [meta, isPlaceholderData, page, totalPages, updateParams]);
+
+  const applyFilters = (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!hasPendingChanges) {
+      refetch();
+      return;
+    }
+    const trimmed = searchInput.trim();
+    setSearchInput(trimmed);
+    updateParams({
+      search: trimmed || null,
+      status: statusInput === "all" ? null : statusInput,
+      startDate: draftFrom ?? null,
+      endDate: draftTo ?? null,
+      page: "1",
+    });
+  };
+
+  const goToPage = (target: number) => {
+    const next = Math.min(Math.max(1, target), Math.max(1, totalPages));
+    if (next !== page) updateParams({ page: String(next) });
+  };
+
+  const handleJump = () => {
+    const n = parseInt(jumpInput, 10);
+    if (Number.isFinite(n)) goToPage(n);
+    setJumpInput("");
+  };
 
   const handleDeleteAll = async () => {
     setIsDeleting(true);
@@ -103,24 +234,19 @@ export default function ScheduledCampaignsPage() {
         credentials: "include",
         headers: { "Cache-Control": "no-cache" },
       });
-
       if (!res.ok) throw new Error("Failed to delete jobs");
 
       const result = await res.json();
       toast.success(result.message);
-
       clearSelectedCampaign();
 
-      // Remove cached queries for related data
       queryClient.removeQueries({ queryKey: ["campaigns"] });
       queryClient.removeQueries({ queryKey: ["campaign-schedules"] });
-      // CRITICAL: also purge the scheduled-jobs cache so the table refreshes
       queryClient.removeQueries({ queryKey: ["scheduled-jobs"] });
 
-      // Refetch active queries
       await queryClient.refetchQueries({ queryKey: ["campaigns"], type: "active" });
       await refetch();
-    } catch (err) {
+    } catch {
       toast.error("Failed to delete scheduled jobs");
     } finally {
       setIsDeleting(false);
@@ -128,307 +254,357 @@ export default function ScheduledCampaignsPage() {
     }
   };
 
-  const handlePageChange = (newPage: number) => {
-    // Guard against double-clicks / clicks while the previous page is
-    // still in flight landing on stale pagination math.
-    if (isFetching) return;
-    const params = new URLSearchParams(searchParams);
-    params.set("page", String(newPage));
-    router.push(`/dashboard/scheduled?${params.toString()}`);
-  };
-
-  const handleStatusFilter = (value: string) => {
-    const params = new URLSearchParams(searchParams);
-    if (value === "all") {
-      params.delete("status");
-    } else {
-      params.set("status", value);
-    }
-    params.set("page", "1");
-    router.push(`/dashboard/scheduled?${params.toString()}`);
-  };
-
-  const handleSearchChange = (value: string) => {
-    setSearchInput(value);
-  };
-
-  const handleClearSearch = () => {
-    setSearchInput("");
-  };
-
-  // Only show the full-page blocking spinner on the very first load,
-  // when we have no data at all to show yet. On every subsequent
-  // fetch (page change, filter change, search), `data` is kept around
-  // via placeholderData in the hook, so we dim the existing table
-  // instead of unmounting it. This is what was freezing pagination
-  // clicks on larger result sets: the buttons themselves were being
-  // removed from the DOM mid-fetch.
-  if (isLoading && !data) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <p className="text-red-500">Failed to load scheduled jobs</p>
-      </div>
-    );
-  }
-
-  const jobs = data?.data || [];
-  const meta = data?.meta;
-  const isRefetching = isFetching || isPlaceholderData;
+  const pageItems = useMemo(() => getPageItems(page, totalPages), [page, totalPages]);
+  const rangeStart = total === 0 ? 0 : (Math.min(page, totalPages) - 1) * limit + 1;
+  const rangeEnd = Math.min(rangeStart + jobs.length - 1, total);
 
   return (
-    <div className="space-y-6 p-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-zinc-900">Scheduled Campaigns</h1>
-          <p className="text-sm text-zinc-500 mt-1">
-            All scheduled jobs across campaigns
-          </p>
-        </div>
+    <div className="space-y-8 animate-in fade-in duration-500">
+      {/* Title */}
+      <div className="space-y-2">
+        <h1 className="text-4xl font-bold tracking-tight text-zinc-900 dark:text-zinc-100">
+          Scheduled Campaigns
+        </h1>
+        <p className="text-zinc-500 dark:text-zinc-400 max-w-2xl text-lg font-medium">
+          Every upcoming and past enable / pause job across your campaigns.
+        </p>
+      </div>
 
-        <div className="flex items-center gap-3">
-          {/* Search */}
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-400" />
-            <input
-              type="text"
-              placeholder="Search by campaign name..."
-              value={searchInput}
-              onChange={(e) => handleSearchChange(e.target.value)}
-              className="pl-9 pr-9 py-2 w-64 border border-zinc-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
-            {searchInput && (
-              <button
-                onClick={handleClearSearch}
-                className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-zinc-100"
-              >
-                <X className="h-3.5 w-3.5 text-zinc-400" />
-              </button>
-            )}
-          </div>
+      <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+        {/* Toolbar: search, status and dates are drafts, applied only by the Filter button */}
+        <div className="flex flex-col gap-3 border-b border-zinc-200 p-4 lg:flex-row lg:items-center lg:justify-between dark:border-zinc-800">
+          <form onSubmit={applyFilters} className="flex w-full flex-col gap-2 md:flex-row md:flex-wrap md:items-center">
+            <div className="relative w-full md:max-w-xs">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
+              <Input
+                type="search"
+                placeholder="Search by campaign name…"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                onKeyDown={(e) => e.key === "Escape" && setSearchInput("")}
+                className="pl-8 pr-8 [&::-webkit-search-cancel-button]:hidden"
+              />
+              {searchInput && (
+                <button
+                  type="button"
+                  onClick={() => setSearchInput("")}
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-600 dark:hover:bg-zinc-800"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
 
-          {/* Status Filter */}
-          <div className="relative">
-            <Filter className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-400" />
-            <select
-              value={status || "all"}
-              onChange={(e) => handleStatusFilter(e.target.value)}
-              className="pl-9 pr-4 py-2 border border-zinc-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            <Select
+              items={STATUS_OPTIONS}
+              value={statusInput}
+              onValueChange={(value) => setStatusInput(value ? String(value) : "all")}
             >
-              <option value="all">All Status</option>
-              <option value="pending">Pending</option>
-              <option value="processing">Processing</option>
-              <option value="completed">Completed</option>
-              <option value="failed">Failed</option>
-              <option value="cancelled">Cancelled</option>
-            </select>
-          </div>
-
-          {/* Delete Button */}
-          <button
-            onClick={() => setShowDeleteDialog(true)}
-            disabled={jobs.length === 0}
-            className="flex items-center gap-2 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium"
-          >
-            <Trash2 className="h-4 w-4" />
-            Delete All Future Scheduled Jobs
-          </button>
-        </div>
-      </div>
-
-      {/* Table with horizontal scroll */}
-      <div
-        className={`rounded-lg border border-zinc-200 bg-white shadow-sm overflow-x-auto transition-opacity ${
-          isRefetching ? "opacity-60" : "opacity-100"
-        }`}
-      >
-        <table className="w-full text-sm whitespace-nowrap min-w-[1100px]">
-          <thead>
-            <tr className="bg-zinc-50 border-b border-zinc-200">
-              <th className="px-4 py-3 text-center font-semibold text-zinc-700">Campaign ID</th>
-              <th className="px-4 py-3 text-center font-semibold text-zinc-700">Type</th>
-              <th className="px-4 py-3 text-center font-semibold text-zinc-700">Action</th>
-              <th className="px-4 py-3 text-center font-semibold text-zinc-700">Execute Date (PDT)</th>
-              <th className="px-4 py-3 text-center font-semibold text-zinc-700">Execute Time (PDT)</th>
-              <th className="px-4 py-3 text-center font-semibold text-zinc-700">Slot</th>
-              <th className="px-4 py-3 text-center font-semibold text-zinc-700">Status</th>
-              <th className="px-4 py-3 text-center font-semibold text-zinc-700">Created At</th>
-            </tr>
-          </thead>
-          <tbody>
-            {jobs.length === 0 ? (
-              <tr>
-                <td colSpan={8} className="text-center py-12 text-zinc-500">
-                  {search ? "No scheduled jobs match your search" : "No scheduled jobs found"}
-                </td>
-              </tr>
-            ) : (
-              jobs.map((job: any) => {
-                const executeAtPDT = job.executeAt
-                  ? formatInTimeZone(new Date(job.executeAt), TARGET_TZ, "yyyy-MM-dd")
-                  : "N/A";
-                const executeTimePDT = job.executeAt ? formatInTimeZone(new Date(job.executeAt), TARGET_TZ, "hh:mm a") : "N/A";
-
-                const slot = job.schedule?.timeSlots?.[0];
-
-                return (
-                  <tr key={job.id} className="border-b border-zinc-100 hover:bg-zinc-50">
-                    <td className="px-4 py-3 text-center font-mono text-xs text-zinc-500"> {job.campaignName || `Campaign ${job.campaignId}`}</td>
-                    <td className="px-4 py-3 text-center">
-                      <span className="px-2 py-1 rounded-full text-xs font-medium border border-zinc-200 capitalize">
-                        {job.jobType.replace("_", " ")}
-                      </span>
-                    </td>
-                    <td className={`px-4 py-3 text-center font-medium ${job.action === "ENABLE" ? "text-green-600" : "text-amber-600"}`}>
-                      {job.action}
-                    </td>
-                    <td className="px-4 py-3 text-center font-medium">{executeAtPDT}</td>
-                    <td className="px-4 py-3 text-center">{executeTimePDT}</td>
-                    <td className="px-4 py-3 text-center text-zinc-500 text-xs">
-                      {slot ? `${slot.startTime} - ${slot.endTime}` : "—"}
-                    </td>
-                    <td className="px-4 py-3 text-center">
-                      <span className={`px-2 py-1 rounded-full text-xs font-medium capitalize ${statusColors[job.status] || "bg-gray-100 text-gray-800"}`}>
-                        {job.status}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-center text-zinc-500 text-xs">
-                      {job.createdAt
-                        ? formatInTimeZone(new Date(job.createdAt), TARGET_TZ, "MMM dd, yyyy HH:mm")
-                        : "N/A"}
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Pagination */}
-      {meta && meta.totalPages > 1 && (
-        <div className={`flex items-center justify-center gap-2 transition-opacity ${isRefetching ? "opacity-60" : "opacity-100"}`}>
-          <button
-            onClick={() => handlePageChange(page - 1)}
-            disabled={page <= 1 || isFetching}
-            className="p-2 rounded-lg border border-zinc-200 hover:bg-zinc-50 disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-
-          {(() => {
-            const { start, end } = getPageWindow(page, meta.totalPages, MAX_VISIBLE);
-            return (
-              <>
-                {start > 1 && (
-                  <>
-                    <button
-                      onClick={() => handlePageChange(1)}
-                      disabled={isFetching}
-                      className="w-8 h-8 rounded-lg text-sm font-medium border border-zinc-200 hover:bg-zinc-50 text-zinc-700 disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      1
-                    </button>
-                    {start > 2 && (
-                      <span className="w-8 h-8 flex items-center justify-center text-zinc-400 text-sm">
-                        ...
-                      </span>
-                    )}
-                  </>
-                )}
-
-                {Array.from({ length: end - start + 1 }, (_, i) => start + i).map((p) => (
-                  <button
-                    key={p}
-                    onClick={() => handlePageChange(p)}
-                    disabled={isFetching}
-                    className={`w-8 h-8 rounded-lg text-sm font-medium disabled:cursor-not-allowed ${
-                      p === page
-                        ? "bg-indigo-600 text-white"
-                        : "border border-zinc-200 hover:bg-zinc-50 text-zinc-700 disabled:opacity-50"
-                    }`}
-                  >
-                    {p}
-                  </button>
+              <SelectTrigger className="w-full cursor-pointer md:w-40">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {STATUS_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value} className="cursor-pointer">
+                    {opt.label}
+                  </SelectItem>
                 ))}
+              </SelectContent>
+            </Select>
 
-                {end < meta.totalPages && (
-                  <>
-                    {end < meta.totalPages - 1 && (
-                      <span className="w-8 h-8 flex items-center justify-center text-zinc-400 text-sm">
-                        ...
-                      </span>
-                    )}
-                    <button
-                      onClick={() => handlePageChange(meta.totalPages)}
-                      disabled={isFetching}
-                      className="w-8 h-8 rounded-lg text-sm font-medium border border-zinc-200 hover:bg-zinc-50 text-zinc-700 disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      {meta.totalPages}
-                    </button>
-                  </>
-                )}
-              </>
-            );
-          })()}
+            <DateRangePicker
+              value={dateInput}
+              onChange={setDateInput}
+              timeZone={TARGET_TZ}
+              placeholder="Execute date (PT)"
+              className="w-full md:w-60"
+            />
 
-          <button
-            onClick={() => handlePageChange(page + 1)}
-            disabled={page >= meta.totalPages || isFetching}
-            className="p-2 rounded-lg border border-zinc-200 hover:bg-zinc-50 disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </button>
-        </div>
-      )}
+            <Button
+              type="submit"
+              disabled={isFetching && !hasPendingChanges}
+              className="gap-2 bg-indigo-600 font-semibold text-white hover:bg-indigo-600/90"
+            >
+              {isRefreshing && !isPlaceholderData ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <SlidersHorizontal className="h-4 w-4" />
+              )}
+              Filter
+              {hasPendingChanges && <span className="h-1.5 w-1.5 rounded-full bg-white" aria-label="Unapplied changes" />}
+            </Button>
+          </form>
 
-      <div className="text-sm text-zinc-500 text-right">
-        Showing {jobs.length} of {meta?.total || 0} jobs
-      </div>
-
-      {/* Delete Confirmation Dialog */}
-      {showDeleteDialog && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-          <div className="bg-white rounded-lg shadow-lg max-w-md w-full mx-4 p-6">
-            <div className="flex items-center gap-3 mb-4">
-              <AlertCircle className="h-6 w-6 text-red-500" />
-              <h2 className="text-lg font-semibold">Delete All Future Jobs?</h2>
-            </div>
-            <p className="text-zinc-600 mb-6">
-              This will permanently delete all scheduled jobs with execution time
-              greater than now across all campaigns. Past jobs will remain for audit.
-            </p>
-            <div className="flex justify-end gap-3">
-              <button
-                onClick={() => setShowDeleteDialog(false)}
-                className="px-4 py-2 border border-zinc-200 rounded-lg text-sm font-medium hover:bg-zinc-50"
+          <div className="flex items-center gap-2">
+            {isPlaceholderData && <Loader2 className="h-4 w-4 animate-spin text-indigo-600" aria-label="Loading" />}
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={<Button variant="outline" size="icon" aria-label="More actions" />}
               >
-                Cancel
-              </button>
-              <button
-                onClick={handleDeleteAll}
-                disabled={isDeleting}
-                className="px-4 py-2 bg-red-600 text-white rounded-lg text-sm font-medium hover:bg-red-700 disabled:opacity-50 flex items-center gap-2"
-              >
-                {isDeleting ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
+                <MoreVertical className="h-4 w-4" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-64">
+                <DropdownMenuItem
+                  variant="destructive"
+                  disabled={total === 0}
+                  onClick={() => setShowDeleteDialog(true)}
+                  className="cursor-pointer"
+                >
                   <Trash2 className="h-4 w-4" />
-                )}
-                {isDeleting ? "Deleting..." : "Delete All"}
-              </button>
-            </div>
+                  Delete all future scheduled jobs
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
-      )}
+
+        {/* Table: bounded height with sticky header so large pages scroll inside the card */}
+        <div
+          className={cn(
+            "relative max-h-[calc(100vh-22rem)] min-h-[20rem] overflow-auto transition-opacity [&_[data-slot=table-container]]:overflow-visible",
+            isPlaceholderData && "opacity-60"
+          )}
+        >
+          <Table className="min-w-[1000px]">
+            <TableHeader className="sticky top-0 z-10 bg-zinc-50 dark:bg-zinc-950">
+              <TableRow className="hover:bg-transparent">
+                <TableHead className="px-4 text-xs font-semibold uppercase tracking-wider text-zinc-500">Campaign</TableHead>
+                <TableHead className="px-4 text-xs font-semibold uppercase tracking-wider text-zinc-500">Type</TableHead>
+                <TableHead className="px-4 text-xs font-semibold uppercase tracking-wider text-zinc-500">Action</TableHead>
+                <TableHead className="px-4 text-xs font-semibold uppercase tracking-wider text-zinc-500">Execute date (PT)</TableHead>
+                <TableHead className="px-4 text-xs font-semibold uppercase tracking-wider text-zinc-500">Execute time (PT)</TableHead>
+                <TableHead className="px-4 text-xs font-semibold uppercase tracking-wider text-zinc-500">Slot</TableHead>
+                <TableHead className="px-4 text-xs font-semibold uppercase tracking-wider text-zinc-500">Status</TableHead>
+                <TableHead className="px-4 text-xs font-semibold uppercase tracking-wider text-zinc-500">Created (PT)</TableHead>
+              </TableRow>
+            </TableHeader>
+
+            <TableBody>
+              {isLoading && !data ? (
+                Array.from({ length: 8 }).map((_, i) => (
+                  <TableRow key={`sk-${i}`} className="hover:bg-transparent">
+                    {Array.from({ length: COLUMN_COUNT }).map((__, j) => (
+                      <TableCell key={j} className="px-4 py-3">
+                        <div className="h-4 w-full max-w-[140px] animate-pulse rounded bg-zinc-100 dark:bg-zinc-800" />
+                      </TableCell>
+                    ))}
+                  </TableRow>
+                ))
+              ) : error ? (
+                <TableRow className="hover:bg-transparent">
+                  <TableCell colSpan={COLUMN_COUNT} className="py-16 text-center">
+                    <div className="flex flex-col items-center gap-3">
+                      <AlertCircle className="h-8 w-8 text-red-500" />
+                      <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Failed to load scheduled jobs</p>
+                      <Button variant="outline" size="sm" onClick={() => refetch()}>
+                        Try again
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ) : jobs.length === 0 ? (
+                <TableRow className="hover:bg-transparent">
+                  <TableCell colSpan={COLUMN_COUNT} className="py-16 text-center">
+                    <div className="flex flex-col items-center gap-2">
+                      <CalendarClock className="h-8 w-8 text-zinc-300 dark:text-zinc-600" />
+                      <p className="text-sm font-medium text-zinc-600 dark:text-zinc-300">
+                        {hasAppliedFilters ? "No scheduled jobs match your filters" : "No scheduled jobs yet"}
+                      </p>
+                      {hasAppliedFilters && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setSearchInput("");
+                            setDateInput({});
+                            updateParams(
+                              { search: null, status: null, startDate: null, endDate: null, page: "1" },
+                              { replace: true }
+                            );
+                          }}
+                        >
+                          Clear filters
+                        </Button>
+                      )}
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ) : (
+                jobs.map((job) => {
+                  const slot = job.schedule?.timeSlots?.[0];
+                  const name = job.campaignName || `Campaign ${job.campaignId}`;
+                  return (
+                    <TableRow key={job.id} className="border-zinc-100 dark:border-zinc-800">
+                      <TableCell className="max-w-[320px] px-4 py-3">
+                        <div className="truncate font-medium text-zinc-900 dark:text-zinc-100" title={name}>
+                          {name}
+                        </div>
+                        <div className="font-mono text-[11px] text-zinc-400">{job.campaignId}</div>
+                      </TableCell>
+                      <TableCell className="px-4 py-3">
+                        <span className="rounded-full border border-zinc-200 px-2 py-0.5 text-xs font-medium capitalize text-zinc-600 dark:border-zinc-700 dark:text-zinc-300">
+                          {job.jobType?.replace("_", " ")}
+                        </span>
+                      </TableCell>
+                      <TableCell
+                        className={cn(
+                          "px-4 py-3 text-xs font-bold tracking-wide",
+                          job.action === "ENABLE" ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"
+                        )}
+                      >
+                        {job.action}
+                      </TableCell>
+                      <TableCell className="px-4 py-3 font-medium text-zinc-800 dark:text-zinc-200">
+                        {formatPT(job.executeAt, "MMM dd, yyyy")}
+                      </TableCell>
+                      <TableCell className="px-4 py-3 text-zinc-700 dark:text-zinc-300">
+                        {formatPT(job.executeAt, "hh:mm a")}
+                      </TableCell>
+                      <TableCell className="px-4 py-3 text-xs text-zinc-500">
+                        {slot ? `${slot.startTime} – ${slot.endTime}` : "—"}
+                      </TableCell>
+                      <TableCell className="px-4 py-3">
+                        <span
+                          title={job.errorMessage || undefined}
+                          className={cn(
+                            "rounded-full border px-2 py-0.5 text-xs font-semibold capitalize",
+                            statusStyles[job.status] || statusStyles.cancelled
+                          )}
+                        >
+                          {job.status}
+                        </span>
+                      </TableCell>
+                      <TableCell className="px-4 py-3 text-xs text-zinc-500">
+                        {formatPT(job.createdAt, "MMM dd, yyyy HH:mm")}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })
+              )}
+            </TableBody>
+          </Table>
+        </div>
+
+        {/* Footer: range, page size, pagination */}
+        <div className="flex flex-col gap-3 border-t border-zinc-200 px-4 py-3 lg:flex-row lg:items-center lg:justify-between dark:border-zinc-800">
+          <div className="flex items-center gap-3 text-sm text-zinc-500 dark:text-zinc-400">
+            <span>
+              {total === 0 ? (
+                "No jobs"
+              ) : (
+                <>
+                  Showing <span className="font-semibold text-zinc-800 dark:text-zinc-200">{rangeStart.toLocaleString()}–{rangeEnd.toLocaleString()}</span> of{" "}
+                  <span className="font-semibold text-zinc-800 dark:text-zinc-200">{total.toLocaleString()}</span> jobs
+                </>
+              )}
+            </span>
+            <Select
+              items={PAGE_SIZE_OPTIONS}
+              value={String(limit)}
+              onValueChange={(value) => updateParams({ limit: String(value), page: "1" })}
+            >
+              <SelectTrigger size="sm" className="w-28 cursor-pointer">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {PAGE_SIZE_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value} className="cursor-pointer">
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          {totalPages > 1 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button variant="outline" size="icon-sm" onClick={() => goToPage(1)} disabled={page <= 1} aria-label="First page">
+                <ChevronsLeft className="h-4 w-4" />
+              </Button>
+              <Button variant="outline" size="icon-sm" onClick={() => goToPage(page - 1)} disabled={page <= 1} aria-label="Previous page">
+                <ChevronLeft className="h-4 w-4" />
+              </Button>
+
+              {pageItems.map((item, idx) =>
+                item === "ellipsis" ? (
+                  <span key={`e-${idx}`} className="w-8 text-center text-sm text-zinc-400">
+                    …
+                  </span>
+                ) : (
+                  <Button
+                    key={item}
+                    size="sm"
+                    variant={item === page ? "default" : "outline"}
+                    onClick={() => goToPage(item)}
+                    aria-current={item === page ? "page" : undefined}
+                    className={cn(
+                      "min-w-8 px-2 tabular-nums",
+                      item === page && "bg-indigo-600 text-white hover:bg-indigo-600/90"
+                    )}
+                  >
+                    {item}
+                  </Button>
+                )
+              )}
+
+              <Button variant="outline" size="icon-sm" onClick={() => goToPage(page + 1)} disabled={page >= totalPages} aria-label="Next page">
+                <ChevronRight className="h-4 w-4" />
+              </Button>
+              <Button variant="outline" size="icon-sm" onClick={() => goToPage(totalPages)} disabled={page >= totalPages} aria-label="Last page">
+                <ChevronsRight className="h-4 w-4" />
+              </Button>
+
+              {totalPages > 7 && (
+                <div className="ml-2 flex items-center gap-1.5 text-sm text-zinc-500">
+                  <span>Go to</span>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={totalPages}
+                    value={jumpInput}
+                    onChange={(e) => setJumpInput(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && handleJump()}
+                    onBlur={() => jumpInput && handleJump()}
+                    placeholder={String(page)}
+                    className="h-8 w-16 text-center"
+                    aria-label="Go to page"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Delete confirmation */}
+      <Dialog open={showDeleteDialog} onOpenChange={(open) => !isDeleting && setShowDeleteDialog(open)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-lg font-semibold">
+              <AlertCircle className="h-5 w-5 text-red-500" />
+              Delete all future jobs?
+            </DialogTitle>
+            <DialogDescription className="text-sm text-zinc-500">
+              This permanently deletes every scheduled job with an execution time later than now, across all
+              campaigns. Past jobs are kept for audit.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowDeleteDialog(false)} disabled={isDeleting}>
+              Cancel
+            </Button>
+            <Button
+              onClick={handleDeleteAll}
+              disabled={isDeleting}
+              className="gap-2 bg-red-600 text-white hover:bg-red-700"
+            >
+              {isDeleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+              {isDeleting ? "Deleting…" : "Delete all"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
