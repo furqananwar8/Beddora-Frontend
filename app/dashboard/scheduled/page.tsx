@@ -565,8 +565,8 @@ export default function ScheduledCampaignsPage() {
                           {job.status}
                         </span>
                       </TableCell>
-                      <TableCell className="max-w-[280px] px-4 py-3 text-xs text-red-600 dark:text-red-400">
-                        <div className="line-clamp-2 break-words" title={job.errorMessage || undefined}>
+                      <TableCell className="w-[320px] min-w-[320px] max-w-[320px] whitespace-normal px-4 py-3 text-xs text-red-600 dark:text-red-400">
+                        <div className="line-clamp-4 break-words" title={job.errorMessage || undefined}>
                           {job.errorMessage || "—"}
                         </div>
                       </TableCell>
