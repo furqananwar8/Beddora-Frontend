@@ -526,8 +526,8 @@ export default function ScheduledCampaignsPage() {
                   const name = job.campaignName || `Campaign ${job.campaignId}`;
                   return (
                     <TableRow key={job.id} className="border-zinc-100 dark:border-zinc-800">
-                      <TableCell className="max-w-[320px] px-4 py-3">
-                        <div className="truncate font-medium text-zinc-900 dark:text-zinc-100" title={name}>
+                      <TableCell className="max-w-[320px] whitespace-normal px-4 py-3">
+                        <div className="whitespace-normal break-words font-medium text-zinc-900 dark:text-zinc-100" title={name}>
                           {name}
                         </div>
                         <div className="font-mono text-[11px] text-zinc-400">{job.campaignId}</div>
@@ -566,7 +566,7 @@ export default function ScheduledCampaignsPage() {
                         </span>
                       </TableCell>
                       <TableCell className="w-[320px] min-w-[320px] max-w-[320px] whitespace-normal px-4 py-3 text-xs text-red-600 dark:text-red-400">
-                        <div className="line-clamp-4 break-words" title={job.errorMessage || undefined}>
+                        <div className="break-words" title={job.errorMessage || undefined}>
                           {job.errorMessage || "—"}
                         </div>
                       </TableCell>
