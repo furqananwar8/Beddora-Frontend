@@ -10,6 +10,7 @@ import {
   Zap,
   Save,
   Clock,
+  LogOut,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -29,6 +30,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { CampaignSidebar } from "@/components/campaign-sidebar/campaign-sidebar";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 
 const navigation = [
   {
@@ -52,6 +59,17 @@ function DashboardLayoutContent({ children }: { children: ReactNode }) {
   const router = useRouter();
 
   const isScheduledPage = pathname === "/dashboard/scheduled" || pathname.startsWith("/dashboard/scheduled");
+
+  const onLogout = async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      toast.error("Logout failed. Please try again.");
+      return;
+    }
+    // Full reload so cached campaign/session data is dropped.
+    window.location.href = "/";
+  };
 
   const onSave = async () => {
     setIsSaving(true);
@@ -94,7 +112,18 @@ function DashboardLayoutContent({ children }: { children: ReactNode }) {
           <button className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200">
             <Settings className="h-5 w-5" />
           </button>
-          <div className="h-8 w-8 rounded-full bg-zinc-200 dark:bg-zinc-800" />
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              aria-label="Account menu"
+              className="h-8 w-8 rounded-full bg-zinc-200 hover:ring-2 hover:ring-indigo-300 dark:bg-zinc-800"
+            />
+            <DropdownMenuContent side="right" align="end">
+              <DropdownMenuItem onClick={onLogout} className="gap-2">
+                <LogOut className="h-4 w-4" />
+                Log out
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
 
