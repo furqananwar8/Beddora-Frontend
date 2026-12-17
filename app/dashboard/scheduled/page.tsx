@@ -62,7 +62,7 @@ import { DateRangePicker, formatDateRange, type DateRangeValue } from "@/compone
 const TARGET_TZ = "America/Los_Angeles";
 const PAGE_SIZES = [20, 50, 100];
 const DEFAULT_PAGE_SIZE = 20;
-const COLUMN_COUNT = 8;
+const COLUMN_COUNT = 9;
 
 const STATUS_OPTIONS = [
   { value: "all", label: "All statuses" },
@@ -465,6 +465,7 @@ export default function ScheduledCampaignsPage() {
                 <TableHead className="px-4 text-xs font-semibold uppercase tracking-wider text-zinc-500">Execute time (PT)</TableHead>
                 <TableHead className="px-4 text-xs font-semibold uppercase tracking-wider text-zinc-500">Slot</TableHead>
                 <TableHead className="px-4 text-xs font-semibold uppercase tracking-wider text-zinc-500">Status</TableHead>
+                <TableHead className="px-4 text-xs font-semibold uppercase tracking-wider text-zinc-500">Error</TableHead>
                 <TableHead className="px-4 text-xs font-semibold uppercase tracking-wider text-zinc-500">Created (PT)</TableHead>
               </TableRow>
             </TableHeader>
@@ -563,6 +564,11 @@ export default function ScheduledCampaignsPage() {
                         >
                           {job.status}
                         </span>
+                      </TableCell>
+                      <TableCell className="max-w-[280px] px-4 py-3 text-xs text-red-600 dark:text-red-400">
+                        <div className="line-clamp-2 break-words" title={job.errorMessage || undefined}>
+                          {job.errorMessage || "—"}
+                        </div>
                       </TableCell>
                       <TableCell className="px-4 py-3 text-xs text-zinc-500">
                         {formatPT(job.createdAt, "MMM dd, yyyy HH:mm")}
